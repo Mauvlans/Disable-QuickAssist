@@ -114,10 +114,22 @@ if (-not $SkipAppLocker) {
             Set-Service -Name AppIDSvc -StartupType Automatic -ErrorAction SilentlyContinue
             & sc.exe config AppIDSvc start= auto | Out-Null   # Set-Service can be denied on AppIDSvc
             Start-Service -Name AppIDSvc -ErrorAction SilentlyContinue
-            $eff = [xml](Get-AppLockerPolicy -Effective -Xml)
-            if ($eff.SelectSingleNode("//FilePublisherRule[@Id='$DenyRuleId']")) {
+            # Effective policy lags the merge by a few seconds - poll before declaring failure.
+            $found = $false
+            for ($i = 0; $i -lt 12 -and -not $found; $i++) {
+                $eff = [xml](Get-AppLockerPolicy -Effective -Xml)
+                if ($eff.SelectSingleNode("//FilePublisherRule[@Id='$DenyRuleId']")) { $found = $true }
+                else { Start-Sleep -Seconds 5 }
+            }
+            if ($found) {
                 Write-QALog 'AppLocker deny rule present in effective policy.'
-            } else { throw 'Deny rule not found in effective policy after merge.' }
+            } else {
+                $loc = [xml](Get-AppLockerPolicy -Local -Xml)
+                if ($loc.SelectSingleNode("//FilePublisherRule[@Id='$DenyRuleId']")) {
+                    throw 'Deny rule is in local policy but not effective after 60s (domain/MDM AppLocker policy may be overriding).'
+                }
+                throw 'Deny rule not found in local policy after merge.'
+            }
             $svc = Get-Service AppIDSvc
             Write-QALog "AppIDSvc status: $($svc.Status)"
         }
